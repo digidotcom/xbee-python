@@ -19,6 +19,7 @@
 # Digi International Inc., 9350 Excelsior Blvd., Suite 700, Hopkins, MN 55343
 import datetime
 
+from collections import defaultdict
 from xml.etree.ElementTree import Element, SubElement, ElementTree
 
 from digi.xbee.devices import RemoteZigBeeDevice
@@ -82,8 +83,18 @@ def _generate_nodes_xml(xbee, level=0):
     devices_node.tail = "\n"
     level += 1
     if network:
+        # Group connections by node once (avoids O(nodes * connections))
+        conns_by_node = defaultdict(list)
+        for conn in network.get_connections():
+            addr_a = conn.node_a.get_64bit_addr()
+            addr_b = conn.node_b.get_64bit_addr()
+            conns_by_node[addr_a].append(conn)
+            if addr_b != addr_a:
+                conns_by_node[addr_b].append(conn)
+
         for node in [xbee] + network.get_devices():
-            devices_node.append(_generate_node_xml(node, level))
+            devices_node.append(_generate_node_xml(
+                node, level, conns_by_node[node.get_64bit_addr()]))
 
     last_device = devices_node.find("./device[last()]")
     if last_device:
@@ -92,13 +103,15 @@ def _generate_nodes_xml(xbee, level=0):
     return devices_node
 
 
-def _generate_node_xml(node, level=0):
+def _generate_node_xml(node, level=0, connections=None):
     """
     Generates the XML element representing the given XBee node.
 
     Args:
         xbee (:class:`.AbstractXBeeDevice`): XBee node.
         level (Integer, optional, default=0): Indentation level.
+        connections (List, optional, default=`None`): Node connections. If
+            `None`, they are retrieved from the network.
 
     Return:
         :class:`xml.etree.ElementTree.Element`: Generated XML element.
@@ -133,11 +146,15 @@ def _generate_node_xml(node, level=0):
     if not node.is_remote():
         device_node.append(_generate_serial_config_xml(node.serial_port, level + 1))
 
-    network = node.get_local_xbee_device().get_network() \
-        if node.is_remote() else node.get_network()
+    if connections is None:
+        network = (
+            node.get_local_xbee_device().get_network()
+            if node.is_remote()
+            else node.get_network()
+        )
+        connections = network.get_node_connections(node)
 
-    device_node.append(_generate_connections_xml(
-        node, network.get_node_connections(node), level + 1))
+    device_node.append(_generate_connections_xml(node, connections, level + 1))
 
     return device_node
 
